@@ -1,9 +1,12 @@
 [build]
   command = "CI= yarn build"
-  publish = "build"
+  publish = ".next"  # CAMBIADO: de "build" a ".next"
 
 [build.environment]
   NODE_VERSION = "20"
 
 [functions]
   directory = "netlify/functions"
+
+[[plugins]]
+  package = "@netlify/plugin-nextjs"
