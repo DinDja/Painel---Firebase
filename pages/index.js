@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo } from "react";
 import {
   Container,
   Table,
@@ -976,13 +976,124 @@ function MailPanel() {
   const [pendingAction, setPendingAction] = useState(null);
   const [mailHistory, setMailHistory] = useState([]);
 
-  const handleSendMail = async () => {
-    if (!subject || !messageBody || (!sendToAll && !recipients)) {
-      setMessage(
-        "Assunto, mensagem e pelo menos um destinatário são obrigatórios."
+  // Adicionado para a lista de usuários
+  const [allUsers, setAllUsers] = useState([]);
+  const [users, setUsers] = useState([]);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [filterProvider, setFilterProvider] = useState("Todos");
+  const [currentPage, setCurrentPage] = useState(1);
+  const [usersLoading, setUsersLoading] = useState(true);
+  const [usersError, setUsersError] = useState(null);
+  const [selectedRecipients, setSelectedRecipients] = useState([]);
+
+  const itemsPerPage = 10;
+
+  useEffect(() => {
+    setUsersLoading(true);
+    const fetchUsers = async () => {
+      try {
+        const res = await fetch("/api/users");
+        if (!res.ok) {
+          throw new Error("Erro ao buscar usuários");
+        }
+        const data = await res.json();
+        setAllUsers(data);
+        setUsers(data);
+        setUsersLoading(false);
+      } catch (err) {
+        console.error(err);
+        setUsersError("Não foi possível carregar os usuários.");
+        setUsersLoading(false);
+      }
+    };
+    fetchUsers();
+  }, []);
+
+  const providerOptions = useMemo(() => {
+    const providers = new Set();
+    allUsers.forEach((user) => {
+      user.providers.forEach((provider) => providers.add(provider.providerId));
+    });
+    return ["Todos", ...Array.from(providers)];
+  }, [allUsers]);
+
+  const handleSearch = (e) => {
+    setSearchTerm(e.target.value);
+    setCurrentPage(1);
+  };
+
+  const handleFilter = (provider) => {
+    setFilterProvider(provider);
+    setCurrentPage(1);
+  };
+
+  const filteredAndSearchedUsers = useMemo(() => {
+    let filteredUsers = allUsers;
+
+    if (filterProvider !== "Todos") {
+      filteredUsers = filteredUsers.filter((user) =>
+        user.providers.some((p) => p.providerId === filterProvider)
       );
+    }
+
+    if (searchTerm) {
+      filteredUsers = filteredUsers.filter(
+        (user) =>
+          user.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
+          user.uid.toLowerCase().includes(searchTerm.toLowerCase())
+      );
+    }
+
+    setUsers(filteredUsers);
+    return filteredUsers;
+  }, [allUsers, searchTerm, filterProvider]);
+
+  const totalPages = Math.ceil(users.length / itemsPerPage);
+
+  const paginatedUsers = useMemo(() => {
+    const startIndex = (currentPage - 1) * itemsPerPage;
+    return users.slice(startIndex, startIndex + itemsPerPage);
+  }, [users, currentPage]);
+
+  const handleRecipientToggle = (uid) => {
+    setSelectedRecipients((prev) => {
+      if (prev.includes(uid)) {
+        return prev.filter((id) => id !== uid);
+      } else {
+        return [...prev, uid];
+      }
+    });
+  };
+
+  const handleSelectAllOnPage = () => {
+    const allUidsOnPage = paginatedUsers.map((user) => user.uid);
+    setSelectedRecipients((prev) => {
+      const uniqueRecipients = new Set([...prev, ...allUidsOnPage]);
+      return Array.from(uniqueRecipients);
+    });
+  };
+
+  const handleClearSelection = () => {
+    setSelectedRecipients([]);
+  };
+
+  const handleSendMail = async () => {
+    if (!subject || !messageBody) {
+      setMessage("Assunto e mensagem são obrigatórios.");
       setMessageType("alert");
       return;
+    }
+
+    let recipientPayload;
+    if (sendToAll) {
+      recipientPayload = "all";
+    } else {
+      if (selectedRecipients.length === 0) {
+        setMessage("Por favor, selecione pelo menos um destinatário.");
+        setMessageType("alert");
+        return;
+      }
+      recipientPayload = selectedRecipients;
     }
 
     setMessage("Deseja realmente enviar este e-mail?");
@@ -991,13 +1102,10 @@ function MailPanel() {
       setLoading(true);
       setError(null);
       try {
-        const recipientList = sendToAll
-          ? "all"
-          : recipients.split(",").map((email) => email.trim());
         const payload = {
           subject,
           message: messageBody,
-          recipients: recipientList,
+          recipients: recipientPayload,
         };
         const res = await fetch("/api/mail/send", {
           method: "POST",
@@ -1013,11 +1121,13 @@ function MailPanel() {
         setSubject("");
         setMessageBody("");
         setRecipients("");
+        setSelectedRecipients([]); // Limpa a seleção
         setMailHistory((prevHistory) => [
           ...prevHistory,
           {
             date: new Date().toLocaleTimeString(),
-            recipients: recipientList.length || "all",
+            recipients:
+              recipientPayload === "all" ? "all" : recipientPayload.length,
           },
         ]);
       } catch (err) {
@@ -1049,6 +1159,15 @@ function MailPanel() {
       recipients: item.recipients,
     }));
   }, [mailHistory]);
+
+  const maxPagesToShow = 5;
+  const half = Math.floor(maxPagesToShow / 2);
+  let startPage = Math.max(currentPage - half, 1);
+  let endPage = startPage + maxPagesToShow - 1;
+  if (endPage > totalPages) {
+    endPage = totalPages;
+    startPage = Math.max(endPage - maxPagesToShow + 1, 1);
+  }
 
   return (
     <>
@@ -1116,9 +1235,8 @@ function MailPanel() {
                 onChange={(e) => setMessageBody(e.target.value)}
               />
             </Form.Group>
-            <Form.Group className="mb-3">
-              <Form.Label>Destinatários</Form.Label>
-              <div className="d-flex align-items-center mb-2">
+            <div className="d-flex justify-content-between align-items-center mb-3">
+              <Form.Group>
                 <Form.Check
                   type="switch"
                   id="sendToAllSwitch"
@@ -1126,20 +1244,153 @@ function MailPanel() {
                   checked={sendToAll}
                   onChange={(e) => setSendToAll(e.target.checked)}
                 />
+              </Form.Group>
+              {!sendToAll && selectedRecipients.length > 0 && (
+                <Button
+                  variant="outline-danger"
+                  size="sm"
+                  onClick={handleClearSelection}
+                >
+                  Limpar Seleção ({selectedRecipients.length})
+                </Button>
+              )}
+            </div>
+
+            <h5 className="mt-4 mb-3">
+              {sendToAll
+                ? "Destinatários: Todos os usuários"
+                : `Destinatários Selecionados: ${selectedRecipients.length}`}
+            </h5>
+
+            <hr />
+
+            <div className="d-flex flex-column flex-md-row justify-content-between align-items-center mb-4">
+              <InputGroup className="mb-3 mb-md-0 me-md-3">
+                <InputGroup.Text>
+                  <FaSearch />
+                </InputGroup.Text>
+                <Form.Control
+                  type="text"
+                  placeholder="Pesquisar por email ou UID"
+                  value={searchTerm}
+                  onChange={handleSearch}
+                  disabled={sendToAll}
+                />
+              </InputGroup>
+              <Dropdown className="w-100 w-md-auto">
+                <Dropdown.Toggle
+                  variant="outline-secondary"
+                  className="w-100"
+                  disabled={sendToAll}
+                >
+                  <FaFilter className="me-2" />
+                  Filtrar: {filterProvider}
+                </Dropdown.Toggle>
+                <Dropdown.Menu>
+                  {providerOptions.map((provider) => (
+                    <Dropdown.Item
+                      key={provider}
+                      onClick={() => handleFilter(provider)}
+                      active={filterProvider === provider}
+                    >
+                      {provider}
+                    </Dropdown.Item>
+                  ))}
+                </Dropdown.Menu>
+              </Dropdown>
+            </div>
+
+            {usersLoading && (
+              <div className="text-center my-5">
+                <Spinner animation="border" role="status" variant="primary" />
+                <p className="mt-2 text-muted">Carregando usuários...</p>
               </div>
-              <Form.Control
-                as="textarea"
-                rows={3}
-                placeholder="UIDs ou e-mails separados por vírgula"
-                value={recipients}
-                onChange={(e) => setRecipients(e.target.value)}
-                disabled={sendToAll}
-              />
-            </Form.Group>
+            )}
+
+            {usersError && (
+              <Alert variant="danger" className="text-center">
+                {usersError}
+              </Alert>
+            )}
+
+            {!usersLoading && !usersError && (
+              <>
+                <Table striped bordered hover responsive className="shadow-sm">
+                  <thead className="table-dark">
+                    <tr>
+                      <th style={{ width: "5%" }}>
+                        <Button
+                          variant="link"
+                          size="sm"
+                          onClick={handleSelectAllOnPage}
+                          disabled={sendToAll}
+                          className="p-0 text-white"
+                        >
+                          Selecionar
+                        </Button>
+                      </th>
+                      <th>Email</th>
+                      <th>UID</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {paginatedUsers.length > 0 ? (
+                      paginatedUsers.map((u) => (
+                        <tr key={u.uid}>
+                          <td>
+                            <Form.Check
+                              type="checkbox"
+                              checked={selectedRecipients.includes(u.uid)}
+                              onChange={() => handleRecipientToggle(u.uid)}
+                              disabled={sendToAll}
+                            />
+                          </td>
+                          <td>{u.email}</td>
+                          <td>{u.uid}</td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan="3" className="text-center text-muted py-4">
+                          Nenhum usuário encontrado.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </Table>
+                {users.length > itemsPerPage && (
+                  <div className="d-flex justify-content-center mt-4">
+                    <Pagination>
+                      <Pagination.Prev
+                        onClick={() => setCurrentPage(currentPage - 1)}
+                        disabled={currentPage === 1}
+                      />
+                      {Array.from(
+                        { length: endPage - startPage + 1 },
+                        (_, i) => startPage + i
+                      ).map((page) => (
+                        <Pagination.Item
+                          key={page}
+                          active={page === currentPage}
+                          onClick={() => setCurrentPage(page)}
+                        >
+                          {page}
+                        </Pagination.Item>
+                      ))}
+                      <Pagination.Next
+                        onClick={() => setCurrentPage(currentPage + 1)}
+                        disabled={currentPage === totalPages}
+                      />
+                    </Pagination>
+                  </div>
+                )}
+              </>
+            )}
+
             <Button
               variant="success"
               onClick={handleSendMail}
-              className="w-100"
+              className="w-100 mt-4"
               disabled={loading}
             >
               {loading ? (
